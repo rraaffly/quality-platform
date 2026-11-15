@@ -50,6 +50,7 @@ def smoke(wheel: Path) -> None:
             "UV_PYTHON_INSTALL_DIR": run(["uv", "python", "dir"]).strip(),
             "UV_TOOL_DIR": str(base / "tools"),
             "UV_TOOL_BIN_DIR": str(bin_dir),
+            "QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS": "1",
         }
         for key in (
             "PYTHONPATH",

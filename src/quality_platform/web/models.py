@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from quality_platform.config.models import AgentModels
 from quality_platform.services.scopes import ScopeProposal
@@ -27,6 +27,23 @@ class AccountSettings(BaseModel):
     display_name: str = Field(min_length=1, max_length=200)
     current_password: str = Field(min_length=1)
     new_password: str | None = Field(default=None, min_length=12)
+
+
+class CredentialSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["save", "delete"]
+    current_password: SecretStr | None = Field(default=None, min_length=1, max_length=10000)
+    api_key: SecretStr | None = Field(default=None, min_length=1, max_length=10000)
+
+    @model_validator(mode="after")
+    def require_key(self) -> "CredentialSettings":
+        if self.action == "save" and (
+            self.api_key is None or not self.api_key.get_secret_value().strip()
+        ):
+            raise ValueError("An API key is required")
+        if self.action == "delete" and self.current_password is None:
+            raise ValueError("Current password is required to delete a key")
+        return self
 
 
 class Command(BaseModel):

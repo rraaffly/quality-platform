@@ -4,12 +4,19 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from quality_platform.config.models import AppConfig, LocalConfig
+from quality_platform.config.models import AppConfig, LocalConfig, ModelSpec
+from quality_platform.llm.credentials import (
+    PROVIDER_KEYS,
+    CredentialStoreError,
+    resolve_credential,
+)
+from quality_platform.llm.model_factory import create_chat_model
 from quality_platform.storage.database import open_database
 from quality_platform.web.app import MAX_FILE, create_app
 from quality_platform.web.cli import app as cli
@@ -51,6 +58,137 @@ def login(client: TestClient) -> dict[str, str]:
     )
     assert response.status_code == 303
     return {"X-CSRF-Token": client.cookies["qa_csrf"], "Idempotency-Key": "command"}
+
+
+@pytest.fixture
+def secure_store(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    values: dict[tuple[str, str], str] = {}
+    backend = Mock()
+    backend.get_password.side_effect = lambda service, name: values.get((service, name))
+    backend.set_password.side_effect = lambda service, name, value: values.update(
+        {(service, name): value}
+    )
+    backend.delete_password.side_effect = lambda service, name: values.pop((service, name))
+    monkeypatch.setattr("quality_platform.llm.credentials._backend", lambda: backend)
+    monkeypatch.delenv("QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS")
+    return backend
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "openrouter"])
+def test_web_credentials_rotate_resolve_and_delete_without_persisting_secrets(
+    local: Any, secure_store: Mock, monkeypatch: pytest.MonkeyPatch, provider: str, caplog: Any
+) -> None:
+    client, control = local
+    headers = login(client)
+    before = client.get("/api/settings").json()["settings_id"]
+    monkeypatch.setenv(PROVIDER_KEYS[provider], "environment-only-test-secret")
+    payload = {"action": "save"}
+    for secret in ("first-stored-test-secret", "replacement-stored-test-secret"):
+        response = client.post(
+            f"/api/credentials/{provider}", json={**payload, "api_key": secret}, headers=headers
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {"configured": True, "source": "stored", "error": None}
+        assert resolve_credential(provider) == secret
+        assert client.get("/api/settings").json()["settings_id"] == before
+        assert not control.jobs()
+        assert secret not in response.text + client.get("/api/settings").text + caplog.text
+        assert secret.encode() not in control.path.read_bytes()
+    # A newly constructed model uses the rotated key, not a cached process environment.
+    if provider == "openrouter":
+        constructor = Mock()
+        monkeypatch.setattr("quality_platform.llm.model_factory.ChatOpenRouter", constructor)
+        create_chat_model(ModelSpec(provider="openrouter", model_id="vendor/exact-model"))
+        assert (
+            constructor.call_args.kwargs["api_key"].get_secret_value()
+            == "replacement-stored-test-secret"
+        )
+    for _ in range(2):
+        response = client.post(
+            f"/api/credentials/{provider}",
+            json={"action": "delete", "current_password": "private-test-password"},
+            headers=headers,
+        )
+        assert response.status_code == 200
+        assert response.json()["source"] == "environment"
+        assert resolve_credential(provider) == "environment-only-test-secret"
+    monkeypatch.delenv(PROVIDER_KEYS[provider])
+    assert client.get("/api/settings").json()["credentials"][provider]["source"] == "missing"
+
+
+def test_credential_writes_require_auth_csrf_origin_password_and_valid_input(
+    local: Any, secure_store: Mock
+) -> None:
+    client, control = local
+    payload = {"action": "save", "api_key": "secret"}
+    assert client.post("/api/credentials/openai", json=payload).status_code == 401
+    headers = login(client)
+    assert client.post("/api/credentials/openai", json=payload).status_code == 403
+    assert (
+        client.post(
+            "/api/credentials/openai",
+            json=payload,
+            headers={**headers, "Origin": "https://evil.test"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/credentials/openai",
+            json={"action": "delete", "current_password": "wrong"},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+    for changes in ({"api_key": "  "}, {"api_key": ["secret"]}, {"action": "other"}):
+        response = client.post(
+            "/api/credentials/openai", json={**payload, **changes}, headers=headers
+        )
+        assert response.status_code == 422
+        assert "secret" not in response.text and "private-test-password" not in response.text
+    assert client.post("/api/credentials/unknown", json=payload, headers=headers).status_code == 422
+    assert client.post("/api/credentials/openai", json=payload, headers=headers).status_code == 200
+    assert (
+        client.post(
+            "/api/credentials/openai", json={"action": "delete"}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert client.get("/api/settings").json()["credentials"]["openai"]["source"] == "stored"
+    assert not control.jobs()
+
+
+def test_locked_secure_store_fails_closed_and_offline_mode_never_reads_it(
+    local: Any, secure_store: Mock, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    client, _ = local
+    headers = login(client)
+    monkeypatch.setenv("OPENAI_API_KEY", "environment-secret-must-not-be-used")
+    secure_store.get_password.side_effect = RuntimeError("private-keychain-detail")
+    secure_store.set_password.side_effect = RuntimeError("private-secret-in-store-error")
+    status = client.get("/api/settings")
+    assert status.json()["credentials"]["openai"]["source"] == "unavailable"
+    with pytest.raises(CredentialStoreError, match="unavailable or locked"):
+        resolve_credential("openai")
+    response = client.post(
+        "/api/credentials/openai",
+        json={"action": "save", "current_password": "private-test-password", "api_key": "secret"},
+        headers=headers,
+    )
+    assert response.status_code == 503
+    for private in ("private-keychain-detail", "private-secret-in-store-error"):
+        assert private not in response.text + status.text + caplog.text
+    monkeypatch.setenv("QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS", "1")
+    assert resolve_credential("openai") == "environment-secret-must-not-be-used"
+    assert client.get("/api/settings").json()["credentials"]["openai"]["source"] == "environment"
+    assert (
+        client.post(
+            "/api/credentials/openai",
+            json={"action": "delete", "current_password": "private-test-password"},
+            headers=headers,
+        ).status_code
+        == 503
+    )
 
 
 def test_login_session_rotation_expiry_logout_csrf_origin_and_rate_limit(local: Any) -> None:
@@ -170,11 +308,11 @@ def test_model_confirmation_secret_redaction_and_cross_project_sources(
     control.save_settings(config)
     headers = login(client)
     monkeypatch.delenv(credential, raising=False)
-    assert client.get("/api/settings").json()["credentials"][provider] is False
+    assert client.get("/api/settings").json()["credentials"][provider]["configured"] is False
     monkeypatch.setenv(credential, "never-display-this-key")
     settings = client.get("/api/settings")
     assert "never-display-this-key" not in settings.text
-    assert settings.json()["credentials"][provider] is True
+    assert settings.json()["credentials"][provider]["configured"] is True
     assert "database_path" not in settings.text
     assert settings.json()["workspace_root"] == str(control.config().workspace_root)
     assert "workspace_root" not in settings.json()["settings"]
@@ -349,6 +487,18 @@ def test_initial_password_account_changes_and_remote_guard(tmp_path: Path) -> No
             assert response.status_code == 200
             tokens.append(browser.cookies["qa_session"])
         headers = {"X-CSRF-Token": client.cookies["qa_csrf"]}
+        for action in ("save", "delete"):
+            rejected_key = client.post(
+                "/api/credentials/openai",
+                json={
+                    "action": action,
+                    "current_password": DEFAULT_PASSWORD,
+                    "api_key": "test-key",
+                },
+                headers=headers,
+            )
+            assert rejected_key.status_code == 403
+            assert "initial password" in rejected_key.json()["detail"]
         values = {"display_name": "New owner", "current_password": DEFAULT_PASSWORD}
         assert client.post("/api/account", json=values).status_code == 403
         assert (

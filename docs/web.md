@@ -69,11 +69,29 @@ untuk setiap role yang dipilih. Backend memakai integrasi resmi `langchain-openr
 Model tidak diganti otomatis dan provider tidak memakai fallback; endpoint yang tidak mendukung
 parameter permintaan harus gagal, bukan mengabaikan parameter tersebut.
 
-Kredensial `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, atau `OPENROUTER_API_KEY` disediakan lewat environment
-sebelum `dashboard` dinyalakan. `.env` tidak otomatis dimuat. Jangan masukkan rahasia ke YAML,
-instruksi, dokumen, log, atau laporan. Browser tidak menerima kredensial provider. Jika mengubah
-environment credential, jalankan `quality-platform stop` lalu `quality-platform dashboard` lagi.
-Tab **Settings → Provider connections** hanya menampilkan apakah environment variable tersedia; status tersebut bukan verifikasi bahwa key valid dan bukan form untuk menyimpan key.
+API key dapat disimpan, diganti, dan dihapus melalui **Settings → Provider connections**.
+Ganti password awal terlebih dahulu. Simpan/ganti key langsung dari form provider tanpa mengisi
+ulang password. Tombol hapus membuka dialog konfirmasi; password login akun saat ini hanya diminta
+di dialog tersebut, dan tetap diverifikasi backend sebelum key dihapus. Batal atau menutup dialog
+mengosongkan password tanpa mengubah key.
+Key disimpan melalui `keyring` ke macOS Keychain, Windows Credential Locker, atau Linux Secret
+Service. Linux membutuhkan layanan secret storage desktop yang aktif dan tidak terkunci.
+Tidak ada fallback ke file plaintext. Jika store tidak tersedia/terkunci, UI menampilkan error
+dan eksekusi tidak diam-diam beralih ke key environment. Penyimpanan key tidak memanggil provider.
+
+Key tersimpan diprioritaskan atas `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, atau
+`OPENROUTER_API_KEY` dari environment. Perubahan Web berlaku saat client model berikutnya dibuat,
+tanpa restart; panggilan yang sedang berjalan tidak berubah. Menghapus key tersimpan kembali
+memakai environment jika tersedia, bukan mencabut key di provider. Perubahan environment tetap
+memerlukan `quality-platform stop` lalu `quality-platform dashboard`. `.env` tidak otomatis dimuat.
+Status hanya menunjukkan keberadaan dan sumber key, bukan validitasnya.
+
+Key hanya dikirim dari input form ke endpoint credential yang terautentikasi dan dilindungi CSRF;
+backend tidak pernah mengembalikan key yang tersimpan. Form mengosongkan key dan password setelah
+berhasil. Jangan masukkan rahasia ke YAML, instruksi, dokumen, job payload, log, atau laporan.
+Untuk operasi headless/environment-only, set `QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS=1`
+sebelum menyalakan layanan. Mode ini tidak membaca credential store OS dan menonaktifkan penulisan
+key lewat Web; pengujian offline dan smoke instalasi juga menggunakannya.
 
 `dashboard` memulai satu worker dan satu server loopback di background, menunggu health API, lalu
 membuka browser. Ia tidak otomatis menjalankan model atau benchmark. `status` menunjukkan keadaan

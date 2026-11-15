@@ -1,14 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Alert } from "#/components/arc/alert/alert";
 import { Button } from "#/components/arc/button/button";
+import { Dialog, DialogContent, DialogTrigger } from "#/components/arc/dialog/dialog";
 import { Input } from "#/components/arc/input/input";
 import { Select } from "#/components/arc/select/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/arc/tabs/tabs";
 import { Folder, KeyRound, ShieldCheck } from "lucide-react";
 import { Heading, Panel, State, Status } from "#/features/workspace/ui";
-import { setSession, useAction, useResource } from "#/lib/api";
+import { api, setSession, useAction, useResource } from "#/lib/api";
 import { useForm } from "@tanstack/react-form";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createStore, useStore } from "zustand";
 
 type Settings = {
@@ -16,6 +17,12 @@ type Settings = {
   max_concurrency: number;
   test_case_style: string;
 };
+type CredentialStatus = {
+  configured: boolean;
+  source: "stored" | "environment" | "missing" | "unavailable";
+  error: string | null;
+};
+type CredentialAction = "save" | "delete";
 const roles = ["orchestrator", "analyst", "planner", "evaluator"] as const;
 export const Route = createFileRoute("/_app/settings")({ component: SettingsPage });
 
@@ -23,7 +30,7 @@ function SettingsPage() {
   const { data, loading, error, reload } = useResource<{
     settings: Settings;
     settings_id: string;
-    credentials: Record<string, boolean>;
+    credentials: Record<string, CredentialStatus>;
     workspace_root: string;
     account: { display_name: string; default_password: boolean };
   }>("/api/settings");
@@ -88,36 +95,32 @@ function SettingsPage() {
             </Panel>
           </TabsContent>
           <TabsContent value="connections" className="space-y-5 pt-2">
+            {data.account.default_password && (
+              <Alert tone="warning" title="Change the initial password first">
+                Open Account & workspace and replace the initial password before saving or deleting
+                provider credentials.
+              </Alert>
+            )}
             <Panel
               title="Provider connections"
-              description="Credentials stay in the server environment. Keys are never displayed or stored in your browser."
+              description="Manage locally stored keys without contacting providers. Existing keys are never sent back to your browser."
             >
               <div className="divide-y divide-border">
-                {Object.entries(data.credentials).map(([provider, configured]) => (
-                  <div
+                {Object.entries(data.credentials).map(([provider, status]) => (
+                  <CredentialSettings
                     key={provider}
-                    className="flex flex-wrap items-center justify-between gap-3 py-5 first:pt-0 last:pb-0"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="grid size-9 place-items-center border border-border text-muted-foreground">
-                        <KeyRound size={16} aria-hidden="true" />
-                      </span>
-                      <div>
-                        <p className="text-sm font-medium capitalize">{provider}</p>
-                        <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                          {provider === "google"
-                            ? "GOOGLE_API_KEY"
-                            : `${provider.toUpperCase()}_API_KEY`}
-                        </p>
-                      </div>
-                    </div>
-                    <Status value={configured ? "CONFIGURED" : "MISSING CREDENTIAL"} />
-                  </div>
+                    provider={provider}
+                    status={status}
+                    disabled={data.account.default_password}
+                    onSaved={reload}
+                  />
                 ))}
               </div>
-              <p className="text-xs text-muted-foreground">
-                Configured means the variable exists, not that the key is valid. Restart services to
-                apply environment changes.
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                A locally stored key takes precedence over the server environment. Deleting a stored
+                key falls back to the environment if one is set. Saved changes apply on the next
+                execution, not to in-flight calls. Configured means a key is present, not verified.
+                Restart services to apply environment changes.
               </p>
             </Panel>
             <Panel title="Cost & limits">
@@ -129,6 +132,228 @@ function SettingsPage() {
             </Panel>
           </TabsContent>
         </Tabs>
+      )}
+    </div>
+  );
+}
+
+function CredentialSettings({
+  provider,
+  status,
+  disabled,
+  onSaved,
+}: {
+  provider: string;
+  status: CredentialStatus;
+  disabled: boolean;
+  onSaved: () => Promise<void>;
+}) {
+  const [store] = useState(() =>
+    createStore(() => ({
+      busy: false,
+      confirmDelete: false,
+      error: "",
+      deleteError: "",
+      success: "",
+    })),
+  );
+  const { busy, confirmDelete, error, deleteError, success } = useStore(store);
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const form = useForm({
+    defaultValues: { api_key: "" },
+    onSubmit: async ({ value }) => {
+      if (!value.api_key.trim()) {
+        store.setState({ error: "Enter a nonblank API key to save." });
+        return;
+      }
+      await updateCredential("save", { api_key: value.api_key });
+    },
+  });
+  const deletion = useForm({
+    defaultValues: { current_password: "" },
+    onSubmit: async ({ value }) => {
+      if (!store.getState().confirmDelete || status.source !== "stored") return;
+      if (!value.current_password) {
+        store.setState({ deleteError: "Enter your login password to confirm deletion." });
+        return;
+      }
+      await updateCredential("delete", { current_password: value.current_password });
+    },
+  });
+  function setDeleteOpen(open: boolean) {
+    if (store.getState().busy) return;
+    deletion.reset();
+    store.setState({ confirmDelete: open, deleteError: "" });
+  }
+  async function updateCredential(action: CredentialAction, values: Record<string, string>) {
+    if (disabled || store.getState().busy) return;
+    store.setState({ busy: true, error: "", deleteError: "", success: "" });
+    try {
+      // Do not use useAction: its retry store retains serialized request bodies.
+      await api<CredentialStatus>(`/api/credentials/${encodeURIComponent(provider)}`, {
+        method: "POST",
+        body: JSON.stringify({ action, ...values }),
+      });
+      form.reset();
+      deletion.reset();
+      store.setState({
+        confirmDelete: false,
+        success: action === "save" ? "Credential saved." : "Stored credential deleted.",
+      });
+      await onSaved();
+    } catch {
+      // Never display backend details that could include submitted secrets.
+      store.setState(
+        action === "delete"
+          ? {
+              deleteError:
+                "Could not delete the key. Check your login password and secure store, then try again.",
+            }
+          : {
+              error:
+                "Could not save the key. Check that the secure store is available, then try again.",
+            },
+      );
+    } finally {
+      store.setState({ busy: false });
+    }
+  }
+  return (
+    <div className="space-y-4 py-5 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <span className="grid size-9 place-items-center border border-border text-muted-foreground">
+            <KeyRound size={16} aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-sm font-medium capitalize">{provider}</p>
+            <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+              {provider.toUpperCase()}_API_KEY
+            </p>
+          </div>
+        </div>
+        <Status
+          value={
+            status.source === "unavailable" || status.error
+              ? "STATUS UNAVAILABLE"
+              : status.configured
+                ? `CONFIGURED · ${status.source.toUpperCase()}`
+                : "MISSING CREDENTIAL"
+          }
+        />
+      </div>
+      {(status.source === "unavailable" || status.error) && (
+        <Alert tone="warning" title="Credential status unavailable">
+          The secure store could not report this credential. No provider verification was attempted.
+        </Alert>
+      )}
+      <Dialog open={confirmDelete} onOpenChange={setDeleteOpen}>
+        <form
+          aria-label={`${provider} credentials`}
+          autoComplete="off"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <fieldset disabled={disabled || busy} className="min-w-0 space-y-4">
+            <form.Field name="api_key">
+              {(field) => (
+                <Input
+                  label={`${provider} API key`}
+                  name={`${provider}_${field.name}`}
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  value={field.state.value}
+                  onChange={(event) => field.handleChange(event.target.value)}
+                  onBlur={field.handleBlur}
+                  description="Enter a new key to save or replace it. Stored keys are never displayed."
+                />
+              )}
+            </form.Field>
+            <div className="flex flex-wrap gap-3">
+              <Button type="submit" loading={busy}>
+                Save {provider} key
+              </Button>
+              <DialogTrigger asChild>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={status.source !== "stored" || confirmDelete}
+                >
+                  Delete stored key
+                </Button>
+              </DialogTrigger>
+            </div>
+          </fieldset>
+        </form>
+        <DialogContent
+          title={`Delete ${provider} API key?`}
+          description="This removes the locally stored key, not the key at the provider. Future executions will use the environment key if set."
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            passwordInput.current?.focus();
+          }}
+        >
+          <form
+            aria-label={`Confirm ${provider} key deletion`}
+            className="space-y-4"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void deletion.handleSubmit();
+            }}
+          >
+            <deletion.Field name="current_password">
+              {(field) => (
+                <Input
+                  ref={passwordInput}
+                  label="Current password"
+                  name={`${provider}_${field.name}`}
+                  type="password"
+                  autoComplete="current-password"
+                  value={field.state.value}
+                  onChange={(event) => field.handleChange(event.target.value)}
+                  onBlur={field.handleBlur}
+                  description="Enter your Quality Platform login password to confirm deletion."
+                  disabled={busy}
+                  required
+                />
+              )}
+            </deletion.Field>
+            {deleteError && (
+              <Alert tone="danger" title="Key not deleted">
+                {deleteError}
+              </Alert>
+            )}
+            <div className="flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setDeleteOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="danger" loading={busy}>
+                Delete key
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+      {error && (
+        <Alert tone="danger" title="Credential not updated">
+          {error}
+        </Alert>
+      )}
+      {success && (
+        <Alert tone="success" title={success}>
+          Secret inputs have been cleared. The provider has not been contacted.
+        </Alert>
       )}
     </div>
   );

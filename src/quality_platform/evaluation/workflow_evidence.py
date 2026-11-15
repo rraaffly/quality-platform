@@ -140,6 +140,7 @@ def capture_workflow_suite(
         f"--junitxml={junit_path}",
     )
     environment = os.environ.copy()
+    environment["QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS"] = "1"
     for key in (
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",

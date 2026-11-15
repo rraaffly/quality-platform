@@ -4,7 +4,6 @@ import difflib
 import hashlib
 import html
 import json
-import os
 import secrets
 from ipaddress import ip_address
 from pathlib import Path
@@ -16,12 +15,19 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from sqlalchemy.exc import NoResultFound
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from quality_platform.evaluation.models import BenchmarkReport
 from quality_platform.evaluation.reporting import _restrict_private_path
+from quality_platform.llm.credentials import (
+    PROVIDER_KEYS,
+    CredentialStoreError,
+    credential_status,
+    save_credential,
+)
 from quality_platform.resources import runtime_root
 from quality_platform.web.control import Conflict, Control, digest
 from quality_platform.web.evaluation import (
@@ -34,7 +40,13 @@ from quality_platform.web.evaluation import (
     review_packet,
     web_report,
 )
-from quality_platform.web.models import AccountSettings, Command, Settings, WorkspaceSettings
+from quality_platform.web.models import (
+    AccountSettings,
+    Command,
+    CredentialSettings,
+    Settings,
+    WorkspaceSettings,
+)
 from quality_platform.web.queries import (
     artifact_content,
     reader,
@@ -726,16 +738,36 @@ def create_app(state: Path, *, public_origin: str | None = None, testing: bool =
                 "display_name": account["display_name"],
                 "default_password": account["default_password"],
             },
-            "credentials": {
-                provider: bool(os.getenv(key))
-                for provider, key in {
-                    "openai": "OPENAI_API_KEY",
-                    "anthropic": "ANTHROPIC_API_KEY",
-                    "google": "GOOGLE_API_KEY",
-                    "openrouter": "OPENROUTER_API_KEY",
-                }.items()
-            },
+            "credentials": await run_in_threadpool(
+                lambda: {provider: credential_status(provider) for provider in PROVIDER_KEYS}
+            ),
         }
+
+    @app.post("/api/credentials/{provider}")
+    async def credential_save(request: Request, provider: str) -> Response:
+        if provider not in PROVIDER_KEYS:
+            raise HTTPException(422, "Unsupported provider.")
+        values = CredentialSettings.model_validate(await request.json())
+        account = control.account()
+        if account["default_password"]:
+            raise HTTPException(403, "Change the initial password before managing API keys.")
+        if values.action == "delete":
+            client = request.client.host if request.client else "local"
+            password = values.current_password.get_secret_value() if values.current_password else ""
+            if not control.login(client, account["name"], password):
+                raise HTTPException(
+                    403, "Current password is incorrect or temporarily rate-limited."
+                )
+        credential = (
+            values.api_key.get_secret_value().strip()
+            if values.action == "save" and values.api_key is not None
+            else None
+        )
+        try:
+            await run_in_threadpool(save_credential, provider, credential)
+        except CredentialStoreError as error:
+            raise HTTPException(503, str(error)) from None
+        return JSONResponse(await run_in_threadpool(credential_status, provider))
 
     @app.post("/api/settings")
     async def settings_save(request: Request) -> Response:

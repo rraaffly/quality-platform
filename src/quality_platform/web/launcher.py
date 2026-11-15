@@ -1,6 +1,5 @@
 """User-facing operational commands for the local Web application."""
 
-import os
 import webbrowser
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +10,7 @@ from pydantic import ValidationError
 
 from quality_platform.config.models import AgentModels, LocalConfig
 from quality_platform.evaluation.reporting import _restrict_private_path
+from quality_platform.llm.credentials import PROVIDER_KEYS, credential_status
 from quality_platform.storage.database import open_database
 from quality_platform.storage.ownership import writer_lock
 from quality_platform.web.control import DEFAULT_PASSWORD, Control
@@ -95,16 +95,17 @@ def configure_model() -> None:
         }
     )
     typer.echo("Model settings saved. Existing workflows keep their pinned configuration.")
-    keys = {
-        "openai": "OPENAI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "google": "GOOGLE_API_KEY",
-        "openrouter": "OPENROUTER_API_KEY",
-    }
     providers = {value["provider"] for value in models.values()}
-    missing = [keys[provider] for provider in sorted(providers) if not os.getenv(keys[provider])]
+    missing = [
+        PROVIDER_KEYS[provider]
+        for provider in sorted(providers)
+        if not credential_status(provider)["configured"]
+    ]
     if missing:
-        typer.echo("Set provider environment variables before live runs: " + ", ".join(missing))
+        typer.echo(
+            "Configure API keys in Web Settings or provider environment variables before live runs: "
+            + ", ".join(missing)
+        )
 
 
 @config_app.command("workspace")

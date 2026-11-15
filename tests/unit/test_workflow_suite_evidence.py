@@ -89,9 +89,11 @@ def test_actually_executed_pytest_evidence_pass_or_failure_binds_release_and_rej
     suite = tmp_path / "tests" / "e2e" / "test_policy.py"
     suite.parent.mkdir(parents=True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "must-not-reach-offline-child")
+    monkeypatch.delenv("QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS", raising=False)
     suite.write_text(
         "import os\ndef test_approval_policy():\n"
         '    assert "OPENROUTER_API_KEY" not in os.environ\n'
+        '    assert os.environ["QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS"] == "1"\n'
         f"    assert {not failure}\n"
     )
     monkeypatch.setattr(

@@ -74,8 +74,11 @@ is performed. CLI and Web changes share the versioned settings in the control da
 
 `dashboard` runs a worker and a loopback server in the background and
 opens the browser after the server is ready. Commands can be run from any directory. Set the
-selected provider's API key in the environment **before** starting the dashboard; keys are never
-saved in the configuration. Re-run `setup` safely; it does not replace an initialized owner or
+selected provider's API key in **Settings → Provider connections**, or in the environment
+before starting the dashboard. Replace the initial password first. Saving or replacing a key is
+direct; deleting a key asks for your current login password in a confirmation dialog.
+Keys are stored in the native OS credential store, never in configuration files.
+Re-run `setup` safely; it does not replace an initialized owner or
 data. There are no `--skip-models`, `--data-dir`, owner, or password options on `setup`.
 
 Supported providers are `openai` (`OPENAI_API_KEY`), `anthropic` (`ANTHROPIC_API_KEY`),
@@ -84,8 +87,18 @@ the exact model ID from its catalog, such as `anthropic/claude-sonnet-4.5`, for 
 role. The backend uses the official `langchain-openrouter` `ChatOpenRouter` integration,
 with provider routing `allow_fallbacks=false` and `require_parameters=true`: no automatic
 model/provider fallback is enabled, and endpoints that cannot support the requested parameters
-must fail rather than silently dropping them. Credential status only checks environment-variable
-presence; saving settings and reading status do not validate keys or call providers.
+must fail rather than silently dropping them. Credential status reports presence and source,
+not validity; saving keys/settings and reading status do not call providers.
+
+Stored keys take precedence over environment variables and apply the next time a model client is
+created, without restarting services. In-flight calls are unchanged. Deleting a stored key exposes
+the environment key if set; it does not revoke the key with its provider. Environment changes still
+require stopping and restarting the dashboard. Existing keys are never returned to the browser.
+Native storage uses macOS Keychain, Windows Credential Locker, or Linux Secret Service (an unlocked
+desktop secret service is required). Store failures are explicit and do not silently use another
+key or a plaintext file. Headless/environment-only operation can explicitly set
+`QUALITY_PLATFORM_DISABLE_STORED_CREDENTIALS=1` before starting services; this also disables Web key
+writes. Offline tests and installation smoke checks use this mode to avoid the user's keychain.
 
 Starting the dashboard does not call a model. Workflow runs and paid Tier 2/Tier 3 benchmarks require explicit confirmation. Workflow calls have no monetary cap; paid benchmarks use a declared USD cap and token rates. See [local Web operations](docs/web.md) and [benchmark and release evidence](docs/benchmarking.md).
 
