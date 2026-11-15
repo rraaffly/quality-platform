@@ -2,11 +2,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Alert } from "#/components/arc/alert/alert";
 import { Button } from "#/components/arc/button/button";
 import { Input } from "#/components/arc/input/input";
+import { Select } from "#/components/arc/select/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/arc/tabs/tabs";
 import { Folder, KeyRound, ShieldCheck } from "lucide-react";
-import { Field, Heading, Panel, State, Status, field } from "#/features/workspace/ui";
+import { Heading, Panel, State, Status } from "#/features/workspace/ui";
 import { setSession, useAction, useResource } from "#/lib/api";
-import { useEffect, useState, type FormEvent } from "react";
+import { useForm } from "@tanstack/react-form";
+import { useEffect, useState } from "react";
+import { createStore, useStore } from "zustand";
 
 type Settings = {
   agent_models: Record<string, { provider: string; model_id: string }> | null;
@@ -24,33 +27,8 @@ function SettingsPage() {
     workspace_root: string;
     account: { display_name: string; default_password: boolean };
   }>("/api/settings");
-  const action = useAction();
-  const [saved, setSaved] = useState(false);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSaved(false);
-    const form = new FormData(event.currentTarget);
-    const agent_models = Object.fromEntries(
-      roles.map((role) => [
-        role,
-        {
-          provider: form.get(`${role}_provider`),
-          model_id: form.get(`${role}_model_id`),
-        },
-      ]),
-    );
-    try {
-      await action.send("/api/settings", {
-        agent_models,
-        max_concurrency: Number(form.get("max_concurrency")),
-        test_case_style: form.get("test_case_style"),
-      });
-      setSaved(true);
-      await reload();
-    } catch {
-      /* Error is displayed next to the form. */
-    }
-  }
+  const [store] = useState(() => createStore(() => ({ modelsSaved: false })));
+  const modelsSaved = useStore(store, (state) => state.modelsSaved);
   return (
     <div className="space-y-6">
       <Heading
@@ -94,99 +72,16 @@ function SettingsPage() {
               title="Agent models"
               description="One explicit model per agent. No automatic routing or fallback."
             >
-              <form
+              <ModelSettings
                 key={data.settings_id}
-                onSubmit={(event) => void save(event)}
-                className="space-y-6"
-              >
-                {roles.map((role, index) => (
-                  <div
-                    key={role}
-                    className="grid items-start gap-4 border-b border-border pb-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)]"
-                  >
-                    <div className="flex items-start gap-3 pt-1">
-                      <span className="pt-0.5 font-mono text-[10px] text-muted-foreground">
-                        0{index + 1}
-                      </span>
-                      <div>
-                        <strong className="text-[13px] font-semibold capitalize">{role}</strong>
-                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                          {
-                            [
-                              "Coordinates workflow decisions",
-                              "Analyzes source requirements",
-                              "Builds test plans and cases",
-                              "Reviews output quality",
-                            ][index]
-                          }
-                        </p>
-                      </div>
-                    </div>
-                    <Field label="Provider">
-                      <select
-                        name={`${role}_provider`}
-                        className={field}
-                        defaultValue={data.settings.agent_models?.[role]?.provider ?? ""}
-                        required
-                      >
-                        <option value="" disabled>
-                          Select provider
-                        </option>
-                        <option>openai</option>
-                        <option>anthropic</option>
-                        <option>google</option>
-                      </select>
-                    </Field>
-                    <Field label="Model ID">
-                      <input
-                        name={`${role}_model_id`}
-                        defaultValue={data.settings.agent_models?.[role]?.model_id ?? ""}
-                        className={field}
-                        placeholder="Enter an exact model ID"
-                        required
-                      />
-                    </Field>
-                  </div>
-                ))}
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Max concurrency">
-                    <input
-                      type="number"
-                      min={1}
-                      max={16}
-                      required
-                      name="max_concurrency"
-                      defaultValue={data.settings.max_concurrency}
-                      className={field}
-                    />
-                  </Field>
-                  <Field label="Test case format">
-                    <select
-                      name="test_case_style"
-                      defaultValue={data.settings.test_case_style}
-                      className={field}
-                    >
-                      <option>both</option>
-                      <option>detailed</option>
-                      <option>gherkin</option>
-                    </select>
-                  </Field>
-                </div>
-                {action.error && (
-                  <Alert tone="danger" title="Settings not saved">
-                    {action.error}
-                  </Alert>
-                )}
-                {saved && <Alert tone="success" title="Model settings saved" />}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
-                  <p className="text-xs text-muted-foreground">
-                    Changes apply to new workflows only.
-                  </p>
-                  <Button type="submit" loading={action.busy}>
-                    Save model settings
-                  </Button>
-                </div>
-              </form>
+                settings={data.settings}
+                saved={modelsSaved}
+                onSaving={() => store.setState({ modelsSaved: false })}
+                onSaved={async () => {
+                  store.setState({ modelsSaved: true });
+                  await reload();
+                }}
+              />
               <p className="break-all font-mono text-[10px] text-muted-foreground">
                 Active version: {data.settings_id}
               </p>
@@ -239,23 +134,170 @@ function SettingsPage() {
   );
 }
 
+function ModelSettings({
+  settings,
+  saved,
+  onSaving,
+  onSaved,
+}: {
+  settings: Settings;
+  saved: boolean;
+  onSaving: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const action = useAction();
+  const form = useForm({
+    defaultValues: {
+      agent_models: Object.fromEntries(
+        roles.map((role) => [
+          role,
+          {
+            provider: settings.agent_models?.[role]?.provider ?? "",
+            model_id: settings.agent_models?.[role]?.model_id ?? "",
+          },
+        ]),
+      ) as Record<(typeof roles)[number], { provider: string; model_id: string }>,
+      max_concurrency: String(settings.max_concurrency),
+      test_case_style: settings.test_case_style,
+    },
+    onSubmit: async ({ value }) => {
+      onSaving();
+      try {
+        await action.send("/api/settings", {
+          ...value,
+          max_concurrency: Number(value.max_concurrency),
+        });
+        await onSaved();
+      } catch {
+        /* Error is displayed next to this form. */
+      }
+    },
+  });
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.handleSubmit();
+      }}
+      className="space-y-6"
+    >
+      {roles.map((role, index) => (
+        <div
+          key={role}
+          className="grid items-start gap-4 border-b border-border pb-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)]"
+        >
+          <div className="flex items-start gap-3 pt-1">
+            <span className="pt-0.5 font-mono text-[10px] text-muted-foreground">0{index + 1}</span>
+            <div>
+              <strong className="text-[13px] font-semibold capitalize">{role}</strong>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {
+                  [
+                    "Coordinates workflow decisions",
+                    "Analyzes source requirements",
+                    "Builds test plans and cases",
+                    "Reviews output quality",
+                  ][index]
+                }
+              </p>
+            </div>
+          </div>
+          <form.Field name={`agent_models.${role}.provider`}>
+            {(field) => (
+              <Select
+                label="Provider"
+                name={`${role}_provider`}
+                value={field.state.value}
+                onValueChange={field.handleChange}
+                placeholder="Select provider"
+                options={["openai", "anthropic", "google", "openrouter"].map((provider) => ({
+                  value: provider,
+                  label: provider,
+                }))}
+                required
+              />
+            )}
+          </form.Field>
+          <form.Field name={`agent_models.${role}.model_id`}>
+            {(field) => (
+              <Input
+                label="Model ID"
+                name={`${role}_model_id`}
+                value={field.state.value}
+                onChange={(event) => field.handleChange(event.target.value)}
+                onBlur={field.handleBlur}
+                placeholder="Enter an exact model ID"
+                required
+              />
+            )}
+          </form.Field>
+        </div>
+      ))}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <form.Field name="max_concurrency">
+          {(field) => (
+            <Input
+              label="Max concurrency"
+              type="number"
+              min={1}
+              max={16}
+              required
+              name={field.name}
+              value={field.state.value}
+              onChange={(event) => field.handleChange(event.target.value)}
+              onBlur={field.handleBlur}
+            />
+          )}
+        </form.Field>
+        <form.Field name="test_case_style">
+          {(field) => (
+            <Select
+              label="Test case format"
+              name={field.name}
+              value={field.state.value}
+              onValueChange={field.handleChange}
+              options={["both", "detailed", "gherkin"].map((style) => ({
+                value: style,
+                label: style,
+              }))}
+            />
+          )}
+        </form.Field>
+      </div>
+      {action.error && (
+        <Alert tone="danger" title="Settings not saved">
+          {action.error}
+        </Alert>
+      )}
+      {saved && <Alert tone="success" title="Model settings saved" />}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+        <p className="text-xs text-muted-foreground">Changes apply to new workflows only.</p>
+        <Button type="submit" loading={action.busy}>
+          Save model settings
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function WorkspaceSettings({ path, onSaved }: { path: string; onSaved: () => Promise<void> }) {
   const action = useAction<{ workspace_root: string }>();
-  const [workspacePath, setWorkspacePath] = useState(path);
-  const [savedPath, setSavedPath] = useState("");
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSavedPath("");
-    const form = new FormData(event.currentTarget);
-    try {
-      const result = await action.send("/api/workspace", { path: form.get("path") });
-      setWorkspacePath(result.workspace_root);
-      setSavedPath(result.workspace_root);
-      await onSaved();
-    } catch {
-      /* Error is displayed next to this form. */
-    }
-  }
+  const [store] = useState(() => createStore(() => ({ savedPath: "" })));
+  const savedPath = useStore(store, (state) => state.savedPath);
+  const form = useForm({
+    defaultValues: { path },
+    onSubmit: async ({ value }) => {
+      store.setState({ savedPath: "" });
+      try {
+        const result = await action.send("/api/workspace", value);
+        form.setFieldValue("path", result.workspace_root);
+        store.setState({ savedPath: result.workspace_root });
+        await onSaved();
+      } catch {
+        /* Error is displayed next to this form. */
+      }
+    },
+  });
   return (
     <Panel
       title="Workspace location"
@@ -270,15 +312,26 @@ function WorkspaceSettings({ path, onSaved }: { path: string; onSaved: () => Pro
           <p className="break-all font-mono text-[11px] leading-relaxed">{path}</p>
         </div>
       </div>
-      <form onSubmit={(event) => void save(event)} className="space-y-4">
-        <Input
-          label="Workspace path"
-          name="path"
-          value={workspacePath}
-          onChange={(event) => setWorkspacePath(event.target.value)}
-          placeholder="~/.quality-platform/workspace"
-          required
-        />
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void form.handleSubmit();
+        }}
+        className="space-y-4"
+      >
+        <form.Field name="path">
+          {(field) => (
+            <Input
+              label="Workspace path"
+              name={field.name}
+              value={field.state.value}
+              onChange={(event) => field.handleChange(event.target.value)}
+              onBlur={field.handleBlur}
+              placeholder="~/.quality-platform/workspace"
+              required
+            />
+          )}
+        </form.Field>
         {action.error && (
           <Alert tone="danger" title="Workspace location not saved">
             {action.error}
@@ -309,43 +362,54 @@ function AccountSettings({
   account: { display_name: string; default_password: boolean };
 }) {
   const action = useAction<{ logged_out: boolean }>();
-  const [validationError, setValidationError] = useState("");
-  const [saved, setSaved] = useState(() => sessionStorage.getItem("account-saved") === "true");
+  const [store] = useState(() =>
+    createStore(() => ({
+      validationError: "",
+      saved: sessionStorage.getItem("account-saved") === "true",
+    })),
+  );
+  const { validationError, saved } = useStore(store);
   useEffect(() => {
     sessionStorage.removeItem("account-saved");
   }, []);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setValidationError("");
-    setSaved(false);
-    const form = new FormData(event.currentTarget);
-    const newPassword = String(form.get("new_password") ?? "");
-    if (newPassword !== form.get("confirm_password")) {
-      setValidationError("The new passwords do not match.");
-      return;
-    }
-    if (newPassword && newPassword.length < 12) {
-      setValidationError("The new password must be at least 12 characters.");
-      return;
-    }
-    try {
-      const result = await action.send("/api/account", {
-        display_name: form.get("display_name"),
-        current_password: form.get("current_password"),
-        ...(newPassword ? { new_password: newPassword } : {}),
-      });
-      if (result.logged_out) {
-        setSession(null);
-        sessionStorage.setItem("account-password-changed", "true");
-        window.location.assign("/login");
-      } else {
-        sessionStorage.setItem("account-saved", "true");
-        window.location.assign("/settings");
+  const form = useForm({
+    defaultValues: {
+      display_name: account.display_name,
+      current_password: "",
+      new_password: "",
+      confirm_password: "",
+    },
+    onSubmit: async ({ value }) => {
+      store.setState({ validationError: "", saved: false });
+      const newPassword = value.new_password;
+      if (newPassword !== value.confirm_password) {
+        store.setState({ validationError: "The new passwords do not match." });
+        return;
       }
-    } catch {
-      /* Error is displayed next to this form. */
-    }
-  }
+      if (newPassword && newPassword.length < 12) {
+        store.setState({ validationError: "The new password must be at least 12 characters." });
+        return;
+      }
+      try {
+        const result = await action.send("/api/account", {
+          display_name: value.display_name,
+          current_password: value.current_password,
+          ...(newPassword ? { new_password: newPassword } : {}),
+        });
+        form.reset();
+        if (result.logged_out) {
+          setSession(null);
+          sessionStorage.setItem("account-password-changed", "true");
+          window.location.assign("/login");
+        } else {
+          sessionStorage.setItem("account-saved", "true");
+          window.location.assign("/settings");
+        }
+      } catch {
+        /* Error is displayed next to this form. */
+      }
+    },
+  });
   return (
     <Panel title="Account" description="Manage your display name and sign-in password.">
       {account.default_password && (
@@ -355,39 +419,69 @@ function AccountSettings({
         </Alert>
       )}
       <form
-        onSubmit={(event) => void save(event)}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void form.handleSubmit();
+        }}
         className="grid items-start gap-5 md:grid-cols-2"
       >
-        <Input
-          label="Display name"
-          name="display_name"
-          autoComplete="nickname"
-          defaultValue={account.display_name}
-          required
-        />
-        <Input
-          label="Current password"
-          name="current_password"
-          type="password"
-          autoComplete="current-password"
-          description="Required to change your display name or password."
-          required
-        />
-        <Input
-          label="New password"
-          name="new_password"
-          type="password"
-          autoComplete="new-password"
-          minLength={12}
-          description="At least 12 characters. Leave blank to keep your current password."
-        />
-        <Input
-          label="Confirm new password"
-          name="confirm_password"
-          type="password"
-          autoComplete="new-password"
-          minLength={12}
-        />
+        <form.Field name="display_name">
+          {(field) => (
+            <Input
+              label="Display name"
+              name={field.name}
+              value={field.state.value}
+              onChange={(event) => field.handleChange(event.target.value)}
+              onBlur={field.handleBlur}
+              autoComplete="nickname"
+              required
+            />
+          )}
+        </form.Field>
+        <form.Field name="current_password">
+          {(field) => (
+            <Input
+              label="Current password"
+              name={field.name}
+              value={field.state.value}
+              onChange={(event) => field.handleChange(event.target.value)}
+              onBlur={field.handleBlur}
+              type="password"
+              autoComplete="current-password"
+              description="Required to change your display name or password."
+              required
+            />
+          )}
+        </form.Field>
+        <form.Field name="new_password">
+          {(field) => (
+            <Input
+              label="New password"
+              name={field.name}
+              value={field.state.value}
+              onChange={(event) => field.handleChange(event.target.value)}
+              onBlur={field.handleBlur}
+              type="password"
+              autoComplete="new-password"
+              minLength={12}
+              description="At least 12 characters. Leave blank to keep your current password."
+            />
+          )}
+        </form.Field>
+        <form.Field name="confirm_password">
+          {(field) => (
+            <Input
+              label="Confirm new password"
+              name={field.name}
+              value={field.state.value}
+              onChange={(event) => field.handleChange(event.target.value)}
+              onBlur={field.handleBlur}
+              type="password"
+              autoComplete="new-password"
+              minLength={12}
+            />
+          )}
+        </form.Field>
         <div className="space-y-4 md:col-span-2">
           <p className="text-xs leading-relaxed text-muted-foreground">
             Changing your password signs out every session, including this one. Sign in again with

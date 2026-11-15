@@ -88,7 +88,12 @@ def test_actually_executed_pytest_evidence_pass_or_failure_binds_release_and_rej
     # deliberate policy failure. It is not evidence that the production workflow passed.
     suite = tmp_path / "tests" / "e2e" / "test_policy.py"
     suite.parent.mkdir(parents=True)
-    suite.write_text(f"def test_approval_policy():\n    assert {not failure}\n")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "must-not-reach-offline-child")
+    suite.write_text(
+        "import os\ndef test_approval_policy():\n"
+        '    assert "OPENROUTER_API_KEY" not in os.environ\n'
+        f"    assert {not failure}\n"
+    )
     monkeypatch.setattr(
         "quality_platform.evaluation.workflow_evidence.repository_root", lambda: tmp_path
     )

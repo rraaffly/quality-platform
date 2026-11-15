@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
+import { create, createStore, useStore } from "zustand";
 
 export type Session = {
   actor: string | null;
@@ -7,17 +8,19 @@ export type Session = {
   display_name: string;
   default_password: boolean;
 };
-let session: Session | null = null;
+export const useSessionStore = create<{ session: Session | null }>(() => ({ session: null }));
 
 export async function getSession(): Promise<Session> {
   const response = await fetch("/api/session", { credentials: "same-origin" });
   if (!response.ok) throw new Error("Unable to load your session.");
-  session = (await response.json()) as Session;
+  const session = (await response.json()) as Session;
+  setSession(session);
   return session;
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  if (options.method && options.method !== "GET" && !session) await getSession();
+  if (options.method && options.method !== "GET" && !useSessionStore.getState().session)
+    await getSession();
   const response = await fetch(path, {
     ...options,
     credentials: "same-origin",
@@ -29,13 +32,13 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
           ? { "Content-Type": "application/json" }
           : {}),
       ...(options.method && options.method !== "GET"
-        ? { "X-CSRF-Token": session?.csrf ?? "" }
+        ? { "X-CSRF-Token": useSessionStore.getState().session?.csrf ?? "" }
         : {}),
       ...options.headers,
     },
   });
   if (response.status === 401 && path !== "/login") {
-    session = null;
+    setSession(null);
     window.location.assign("/login");
     throw new Error("Session expired. Sign in again.");
   }
@@ -47,7 +50,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 }
 
 export function setSession(next: Session | null) {
-  session = next;
+  useSessionStore.setState({ session: next });
 }
 export function resourcePath(...parts: string[]) {
   return parts.map(encodeURIComponent).join("/");
@@ -124,18 +127,19 @@ export type Workflow = {
 };
 
 export function useResource<T>(path: string, poll = false) {
-  const [result, setResult] = useState<{ path: string; data?: T; error: string }>({
-    path,
-    error: "",
-  });
+  const store = useMemo(
+    () => createStore<{ path: string; data?: T; error: string }>(() => ({ path: "", error: "" })),
+    [],
+  );
+  const result = useStore(store);
   const reload = useCallback(async () => {
     try {
       const data = await api<T>(path);
-      setResult({ path, data, error: "" });
+      store.setState({ path, data, error: "" }, true);
     } catch (cause) {
-      setResult({ path, error: (cause as Error).message });
+      store.setState({ path, error: (cause as Error).message }, true);
     }
-  }, [path]);
+  }, [path, store]);
   useEffect(() => {
     void reload();
     if (poll) {
@@ -152,9 +156,16 @@ export function useResource<T>(path: string, poll = false) {
 }
 
 export function useAction<T = object>() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const key = useRef<{ payload: string; value: string } | null>(null);
+  const store = useMemo(
+    () =>
+      createStore<{
+        busy: boolean;
+        error: string;
+        key: { payload: string; value: string } | null;
+      }>(() => ({ busy: false, error: "", key: null })),
+    [],
+  );
+  const { busy, error } = useStore(store);
   const send = async (path: string, body: Record<string, unknown> | FormData) => {
     const payload =
       body instanceof FormData
@@ -166,24 +177,24 @@ export function useAction<T = object>() {
           )
         : JSON.stringify(body);
     const identity = path + payload;
-    if (key.current?.payload !== identity)
-      key.current = { payload: identity, value: crypto.randomUUID() };
-    setBusy(true);
-    setError("");
+    if (store.getState().busy) throw new Error("An action is already being submitted.");
+    const key = store.getState().key;
+    const requestKey = key?.payload === identity ? key.value : crypto.randomUUID();
+    store.setState({ busy: true, error: "", key: { payload: identity, value: requestKey } });
     try {
       const result = await api<T & { job_id?: string; settings_id?: string }>(path, {
         method: "POST",
         body: body instanceof FormData ? body : JSON.stringify(body),
-        headers: { "Idempotency-Key": key.current.value },
+        headers: { "Idempotency-Key": requestKey },
       });
-      key.current = null;
+      store.setState({ key: null });
       if (result.job_id) window.location.assign(`/activity/${encodeURIComponent(result.job_id)}`);
       return result;
     } catch (cause) {
-      setError((cause as Error).message);
+      store.setState({ error: (cause as Error).message });
       throw cause;
     } finally {
-      setBusy(false);
+      store.setState({ busy: false });
     }
   };
   return { send, busy, error };

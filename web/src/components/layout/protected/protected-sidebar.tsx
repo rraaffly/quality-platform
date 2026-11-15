@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   PanelLeftClose,
@@ -10,6 +9,7 @@ import {
 import { Avatar } from "#/components/arc/avatar/avatar";
 import { Drawer, DrawerContent } from "#/components/arc/drawer/drawer";
 import { api, setSession } from "#/lib/api";
+import { useShellStore } from "#/lib/ui-store";
 import { NavMain } from "./navigation/nav-main";
 import styles from "./protected-shell.module.css";
 
@@ -24,7 +24,8 @@ function SidebarContents({
   actor: string;
   onNavigate?: () => void;
 }) {
-  const [query, setQuery] = useState("");
+  const query = useShellStore((state) => state.query);
+  const setQuery = (value: string) => useShellStore.setState({ query: value });
 
   return (
     <div className={styles.sidebarInner} data-collapsed={collapsed}>

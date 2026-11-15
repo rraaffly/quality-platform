@@ -64,7 +64,7 @@ def setup() -> None:
 
 @config_app.command("model")
 def configure_model() -> None:
-    """Choose a provider and model for each agent without contacting providers."""
+    """Choose openai/anthropic/google/openrouter and a model per agent, without API calls."""
     control = Control(data_root() / "state")
     if not control.path.is_file():
         raise typer.BadParameter("Run quality-platform setup first")
@@ -99,6 +99,7 @@ def configure_model() -> None:
         "openai": "OPENAI_API_KEY",
         "anthropic": "ANTHROPIC_API_KEY",
         "google": "GOOGLE_API_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
     }
     providers = {value["provider"] for value in models.values()}
     missing = [keys[provider] for provider in sorted(providers) if not os.getenv(keys[provider])]

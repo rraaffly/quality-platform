@@ -1,5 +1,6 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { Alert } from "#/components/arc/alert/alert";
+import { Select } from "#/components/arc/select/select";
 import { ActionForm, Field, Heading, Panel, State, Status, field } from "#/features/workspace/ui";
 import { type Workflow, resourcePath, useResource } from "#/lib/api";
 
@@ -100,16 +101,19 @@ function ArtifactPage() {
                   variant="secondary"
                 >
                   <Field label="Approved baseline for this scope">
-                    <select name="baseline_id" className={field} required defaultValue="">
-                      <option value="">Select baseline</option>
-                      {data.view.baselines
+                    <Select
+                      label="Approved baseline for this scope"
+                      name="baseline_id"
+                      required
+                      defaultValue=""
+                      placeholder="Select baseline"
+                      options={data.view.baselines
                         .filter((entry) => entry.scope_id === item.scope_id)
-                        .map((entry) => (
-                          <option key={entry.id} value={entry.id}>
-                            {entry.id.slice(0, 12)} · {entry.actor}
-                          </option>
-                        ))}
-                    </select>
+                        .map((entry) => ({
+                          value: entry.id,
+                          label: `${entry.id.slice(0, 12)} · ${entry.actor}`,
+                        }))}
+                    />
                   </Field>
                 </ActionForm>
               ) : item.status === "READY_FOR_REVIEW" ? (

@@ -732,6 +732,7 @@ def create_app(state: Path, *, public_origin: str | None = None, testing: bool =
                     "openai": "OPENAI_API_KEY",
                     "anthropic": "ANTHROPIC_API_KEY",
                     "google": "GOOGLE_API_KEY",
+                    "openrouter": "OPENROUTER_API_KEY",
                 }.items()
             },
         }

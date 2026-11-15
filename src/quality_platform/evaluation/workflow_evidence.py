@@ -144,6 +144,7 @@ def capture_workflow_suite(
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
         "GEMINI_API_KEY",
         "AZURE_OPENAI_API_KEY",
         "QA_TIER2_BUDGET_CONFIRMED",

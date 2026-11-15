@@ -1,11 +1,16 @@
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel
 
 from quality_platform.config.models import AppConfig, ModelSpec
-from quality_platform.llm.model_factory import MissingCredentialError, create_chat_model
+from quality_platform.llm.model_factory import (
+    MissingCredentialError,
+    ModelConfigurationError,
+    create_chat_model,
+)
 from quality_platform.llm.registry import AgentRole, ModelRegistry
 from quality_platform.llm.structured import (
     ModelInvocationError,
@@ -66,10 +71,17 @@ class FakeModel:
         return AIMessage(content=self.fallback_result)
 
 
-def test_missing_credential_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    with pytest.raises(MissingCredentialError, match="OPENAI_API_KEY"):
-        create_chat_model(ModelSpec(provider="openai", model_id="configured-model"))
+@pytest.mark.parametrize(
+    ("provider", "credential"),
+    [("openai", "OPENAI_API_KEY"), ("openrouter", "OPENROUTER_API_KEY")],
+)
+def test_missing_credential_is_explicit(
+    monkeypatch: pytest.MonkeyPatch, provider: str, credential: str
+) -> None:
+    monkeypatch.delenv(credential, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "other-provider-must-not-be-used")
+    with pytest.raises(MissingCredentialError, match=credential):
+        create_chat_model(ModelSpec.model_validate({"provider": provider, "model_id": "exact"}))
 
 
 @pytest.mark.parametrize(
@@ -78,6 +90,7 @@ def test_missing_credential_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None
         ("openai", "OPENAI_API_KEY", "ChatOpenAI"),
         ("anthropic", "ANTHROPIC_API_KEY", "ChatAnthropic"),
         ("google", "GOOGLE_API_KEY", "ChatGoogleGenerativeAI"),
+        ("openrouter", "OPENROUTER_API_KEY", "ChatOpenRouter"),
     ],
 )
 def test_factory_uses_exact_configured_provider_without_live_call(
@@ -87,6 +100,68 @@ def test_factory_uses_exact_configured_provider_without_live_call(
     spec = ModelSpec.model_validate({"provider": provider, "model_id": "configured-model"})
     model = create_chat_model(spec)
     assert type(model).__name__ == expected_class
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_error", [None, TimeoutError("private-provider-detail")])
+async def test_openrouter_structured_request_pins_model_and_routing(
+    monkeypatch: pytest.MonkeyPatch, provider_error: Exception | None
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "private-openrouter-key")
+    client = Mock()
+    client.chat.send_async = AsyncMock(
+        side_effect=provider_error,
+        return_value={
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "answer-1",
+                                "type": "function",
+                                "function": {"name": "Answer", "arguments": '{"value": 7}'},
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        },
+    )
+    sdk = Mock(return_value=client)
+    monkeypatch.setattr("openrouter.OpenRouter", sdk)
+    registry = registry_for(AgentRole.ANALYST, "openrouter")
+    if provider_error:
+        with pytest.raises(ModelInvocationError) as caught:
+            await generate_structured(
+                AgentRole.ANALYST, [HumanMessage(content="Analyze")], Answer, registry=registry
+            )
+        assert "private-provider-detail" not in str(caught.value)
+    else:
+        result = await generate_structured(
+            AgentRole.ANALYST, [HumanMessage(content="Analyze")], Answer, registry=registry
+        )
+        assert result.value == 7
+    sdk.assert_called_once()
+    assert sdk.call_args.kwargs["api_key"] == "private-openrouter-key"
+    client.chat.send_async.assert_awaited_once()
+    params = client.chat.send_async.call_args.kwargs
+    assert params["model"] == "configured-model"
+    assert params["provider"] == {"allow_fallbacks": False, "require_parameters": True}
+    assert "models" not in params and "route" not in params
+    assert params["tools"][0]["function"]["name"] == "Answer"
+
+
+def test_openrouter_initialization_error_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "private-openrouter-key")
+    constructor = Mock(side_effect=ValueError("private-openrouter-key"))
+    monkeypatch.setattr("quality_platform.llm.model_factory.ChatOpenRouter", constructor)
+    with pytest.raises(ModelConfigurationError) as caught:
+        create_chat_model(ModelSpec(provider="openrouter", model_id="vendor/exact-model"))
+    assert "private-openrouter-key" not in str(caught.value)
+    constructor.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -175,14 +250,15 @@ async def test_invalid_json_from_same_model_is_typed_validation_error() -> None:
     assert fake.fallback_calls == 1
 
 
-def test_usage_record_keeps_provider_and_model() -> None:
-    spec = ModelSpec(provider="google", model_id="configured-model")
+@pytest.mark.parametrize("provider", ["google", "openrouter"])
+def test_usage_record_keeps_provider_and_model(provider: str) -> None:
+    spec = ModelSpec.model_validate({"provider": provider, "model_id": "configured-model"})
     message = AIMessage(
         content="ok", usage_metadata={"input_tokens": 11, "output_tokens": 4, "total_tokens": 15}
     )
     usage = capture_usage(AgentRole.PLANNER, spec, message)
     assert (usage.provider, usage.model_id, usage.input_tokens, usage.output_tokens) == (
-        "google",
+        provider,
         "configured-model",
         11,
         4,

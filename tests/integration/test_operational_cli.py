@@ -102,7 +102,7 @@ def test_setup_without_models_can_be_completed_from_web_settings(
                 role: {"provider": provider, "model_id": f"selected-{role}"}
                 for role, provider in zip(
                     ("orchestrator", "analyst", "planner", "evaluator"),
-                    ("openai", "anthropic", "google", "openai"),
+                    ("openai", "anthropic", "google", "openrouter"),
                     strict=True,
                 )
             },
@@ -132,16 +132,27 @@ def test_setup_without_models_can_be_completed_from_web_settings(
         assert control.job(accepted.json()["job_id"])["status"] == "SUCCEEDED"
         snapshot = client.get("/api/projects/demo/workflows/login").json()["snapshot"]
         assert snapshot["agent_models"] == settings["agent_models"]
+        updated_models = control.config().agent_models.model_dump(mode="json")
+        updated_models["evaluator"] = {"provider": "openai", "model_id": "new-evaluator"}
+        updated = {**settings, "agent_models": updated_models}
+        headers["Idempotency-Key"] = "change-model-after-pinning"
+        assert client.post("/api/settings", json=updated, headers=headers).status_code == 201
+        assert client.get("/api/projects/demo/workflows/login").json()["snapshot"] == snapshot
 
     again = CliRunner().invoke(app, ["setup"])
     assert again.exit_code == 0 and "already initialized" in again.output
     assert control.config().agent_models.analyst.model_id == "selected-analyst"
 
 
+@pytest.mark.parametrize("credential_present", [False, True])
 def test_model_and_workspace_config_commands_share_web_settings(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, credential_present: bool
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    if credential_present:
+        monkeypatch.setenv("OPENROUTER_API_KEY", "never-display-openrouter-key")
+    else:
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     assert CliRunner().invoke(app, ["config", "model"]).exit_code != 0
     assert CliRunner().invoke(app, ["setup"]).exit_code == 0
     control = Control(tmp_path / ".quality-platform" / "state")
@@ -153,14 +164,18 @@ def test_model_and_workspace_config_commands_share_web_settings(
     result = CliRunner().invoke(
         app,
         ["config", "model"],
-        input="openai\ncoordinator\nanthropic\nanalyst\ngoogle\nplanner\nopenai\njudge\n",
+        input="openai\ncoordinator\nanthropic\nanalyst\ngoogle\nplanner\nopenrouter\nvendor/judge\n",
     )
     assert result.exit_code == 0, result.output
+    assert ("OPENROUTER_API_KEY" in result.output) is not credential_present
+    assert "never-display-openrouter-key" not in result.output
+    assert "openrouter" in CliRunner().invoke(app, ["config", "model", "--help"]).output
     models = control.config().agent_models
     assert models.orchestrator.model_id == "coordinator"
     assert models.analyst.provider == "anthropic"
     assert models.planner.provider == "google"
-    assert models.evaluator.model_id == "judge"
+    assert models.evaluator.provider == "openrouter"
+    assert models.evaluator.model_id == "vendor/judge"
     assert control.config().workspace_root == workspace.resolve()
     settings_id = control.settings_id()
     invalid = CliRunner().invoke(app, ["config", "model"], input="bad\nx\n\nx\n\nx\n\nx\n")

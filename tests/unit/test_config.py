@@ -49,6 +49,20 @@ def test_config_rejects_blank_model_and_credentials(tmp_path: Path) -> None:
         AppConfig.model_validate(config)
 
 
+def test_openrouter_config_round_trips_all_roles_without_credentials(tmp_path: Path) -> None:
+    config = valid_config(tmp_path)
+    for role, spec in config["agent_models"].items():
+        spec.update(provider="openrouter", model_id=f" vendor/{role}-model ")
+    parsed = AppConfig.model_validate(config)
+    restored = AppConfig.model_validate_json(parsed.model_dump_json())
+    assert restored == parsed
+    for role, spec in restored.agent_models.model_dump().items():
+        assert spec == {"provider": "openrouter", "model_id": f"vendor/{role}-model"}
+    config["agent_models"]["analyst"]["api_key"] = "not-allowed"
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate(config)
+
+
 def test_load_config_reads_yaml_with_default_concurrency(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(

@@ -78,6 +78,15 @@ selected provider's API key in the environment **before** starting the dashboard
 saved in the configuration. Re-run `setup` safely; it does not replace an initialized owner or
 data. There are no `--skip-models`, `--data-dir`, owner, or password options on `setup`.
 
+Supported providers are `openai` (`OPENAI_API_KEY`), `anthropic` (`ANTHROPIC_API_KEY`),
+`google` (`GOOGLE_API_KEY`), and `openrouter` (`OPENROUTER_API_KEY`). For OpenRouter, enter
+the exact model ID from its catalog, such as `anthropic/claude-sonnet-4.5`, for each selected
+role. The backend uses the official `langchain-openrouter` `ChatOpenRouter` integration,
+with provider routing `allow_fallbacks=false` and `require_parameters=true`: no automatic
+model/provider fallback is enabled, and endpoints that cannot support the requested parameters
+must fail rather than silently dropping them. Credential status only checks environment-variable
+presence; saving settings and reading status do not validate keys or call providers.
+
 Starting the dashboard does not call a model. Workflow runs and paid Tier 2/Tier 3 benchmarks require explicit confirmation. Workflow calls have no monetary cap; paid benchmarks use a declared USD cap and token rates. See [local Web operations](docs/web.md) and [benchmark and release evidence](docs/benchmarking.md).
 
 ## Build a release from source

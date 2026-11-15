@@ -156,15 +156,25 @@ def test_upload_validation_does_not_enqueue_or_call_a_model(
     assert len(control.jobs()) == count
 
 
+@pytest.mark.parametrize(
+    ("provider", "credential"),
+    [("openai", "OPENAI_API_KEY"), ("openrouter", "OPENROUTER_API_KEY")],
+)
 def test_model_confirmation_secret_redaction_and_cross_project_sources(
-    local: Any, monkeypatch: pytest.MonkeyPatch
+    local: Any, monkeypatch: pytest.MonkeyPatch, provider: str, credential: str
 ) -> None:
     client, control = local
+    config = control.config().model_dump(mode="json", exclude={"database_path", "workspace_root"})
+    for spec in config["agent_models"].values():
+        spec["provider"] = provider
+    control.save_settings(config)
     headers = login(client)
-    monkeypatch.setenv("OPENAI_API_KEY", "never-display-this-key")
+    monkeypatch.delenv(credential, raising=False)
+    assert client.get("/api/settings").json()["credentials"][provider] is False
+    monkeypatch.setenv(credential, "never-display-this-key")
     settings = client.get("/api/settings")
     assert "never-display-this-key" not in settings.text
-    assert settings.json()["credentials"]["openai"] is True
+    assert settings.json()["credentials"][provider] is True
     assert "database_path" not in settings.text
     assert settings.json()["workspace_root"] == str(control.config().workspace_root)
     assert "workspace_root" not in settings.json()["settings"]

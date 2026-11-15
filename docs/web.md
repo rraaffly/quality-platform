@@ -62,7 +62,14 @@ file otomatis; database dan state aplikasi tetap berada di `.quality-platform`.
 CLI dan Web memakai pengaturan berversi yang sama di database kontrol, tanpa perlu restart.
 `~/.quality-platform/config.yaml` dibuat oleh setup sebagai catatan bootstrap awal, bukan editor pengaturan aktif. Setup normal tidak membutuhkan file konfigurasi di root repository.
 
-Kredensial `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, atau `GOOGLE_API_KEY` disediakan lewat environment
+Provider yang didukung: `openai`, `anthropic`, `google`, dan `openrouter`.
+Untuk OpenRouter, masukkan model ID katalog yang tepat, misalnya `anthropic/claude-sonnet-4.5`,
+untuk setiap role yang dipilih. Backend memakai integrasi resmi `langchain-openrouter`
+(`ChatOpenRouter`) dengan routing provider `allow_fallbacks=false` dan `require_parameters=true`.
+Model tidak diganti otomatis dan provider tidak memakai fallback; endpoint yang tidak mendukung
+parameter permintaan harus gagal, bukan mengabaikan parameter tersebut.
+
+Kredensial `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, atau `OPENROUTER_API_KEY` disediakan lewat environment
 sebelum `dashboard` dinyalakan. `.env` tidak otomatis dimuat. Jangan masukkan rahasia ke YAML,
 instruksi, dokumen, log, atau laporan. Browser tidak menerima kredensial provider. Jika mengubah
 environment credential, jalankan `quality-platform stop` lalu `quality-platform dashboard` lagi.

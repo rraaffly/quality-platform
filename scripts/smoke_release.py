@@ -51,7 +51,13 @@ def smoke(wheel: Path) -> None:
             "UV_TOOL_DIR": str(base / "tools"),
             "UV_TOOL_BIN_DIR": str(bin_dir),
         }
-        for key in ("PYTHONPATH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):
+        for key in (
+            "PYTHONPATH",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GOOGLE_API_KEY",
+            "OPENROUTER_API_KEY",
+        ):
             environment.pop(key, None)
         execute = partial(run, env=environment, cwd=base)
         execute(["uv", "tool", "install", "--python", "3.12", str(wheel)])

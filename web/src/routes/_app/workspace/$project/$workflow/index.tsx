@@ -1,7 +1,10 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useState, type FormEvent } from "react";
+import { useMemo } from "react";
+import { useForm } from "@tanstack/react-form";
+import { createStore, useStore } from "zustand";
 import { Alert } from "#/components/arc/alert/alert";
 import { Button } from "#/components/arc/button/button";
+import { Select } from "#/components/arc/select/select";
 import { ActionForm, Field, Heading, Panel, State, Status, field } from "#/features/workspace/ui";
 import { type Workflow, resourcePath, useAction, useResource } from "#/lib/api";
 
@@ -14,19 +17,27 @@ function WorkflowPage() {
   const { data, loading, error } = useResource<Workflow>(
     `/api/projects/${resourcePath(project)}/workflows/${resourcePath(workflow)}`,
   );
-  const [requestId] = useState(() => `request-${crypto.randomUUID()}`);
+  const requestStore = useMemo(
+    () => createStore(() => ({ requestId: `request-${crypto.randomUUID()}` })),
+    [],
+  );
+  const { requestId } = useStore(requestStore);
   const upload = useAction();
-  async function importSources(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    try {
-      await upload.send(
-        `/api/projects/${resourcePath(project)}/workflows/${resourcePath(workflow)}/sources`,
-        new FormData(event.currentTarget),
-      );
-    } catch {
-      /* Show the error while keeping the same upload key. */
-    }
-  }
+  const sourceForm = useForm({
+    defaultValues: { files: [] as File[] },
+    onSubmit: async ({ value }) => {
+      const body = new FormData();
+      for (const file of value.files) body.append("files", file);
+      try {
+        await upload.send(
+          `/api/projects/${resourcePath(project)}/workflows/${resourcePath(workflow)}/sources`,
+          body,
+        );
+      } catch {
+        /* Show the error while keeping the same upload key. */
+      }
+    },
+  });
   const base = { project_id: project, workflow_id: workflow };
   const reviewed = { ...base, state_hash: data?.state_hash };
   return (
@@ -79,11 +90,16 @@ function WorkflowPage() {
                       />
                     </Field>
                     <Field label="Test case format">
-                      <select name="style" className={field} defaultValue="both">
-                        <option value="both">Detailed + Gherkin</option>
-                        <option value="detailed">Detailed</option>
-                        <option value="gherkin">Gherkin</option>
-                      </select>
+                      <Select
+                        label="Test case format"
+                        name="style"
+                        defaultValue="both"
+                        options={[
+                          { value: "both", label: "Detailed + Gherkin" },
+                          { value: "detailed", label: "Detailed" },
+                          { value: "gherkin", label: "Gherkin" },
+                        ]}
+                      />
                     </Field>
                   </ActionForm>
                 </Panel>
@@ -237,10 +253,15 @@ function WorkflowPage() {
                               review
                             >
                               <Field label="Decision">
-                                <select name="action" className={field}>
-                                  <option>SPLIT</option>
-                                  <option>MERGE</option>
-                                </select>
+                                <Select
+                                  label="Decision"
+                                  name="action"
+                                  defaultValue="SPLIT"
+                                  options={[
+                                    { value: "SPLIT", label: "Split" },
+                                    { value: "MERGE", label: "Merge" },
+                                  ]}
+                                />
                               </Field>
                               <Field label="Other scope IDs (JSON array)">
                                 <textarea
@@ -369,17 +390,44 @@ function WorkflowPage() {
                 ) : (
                   <p className="text-sm text-muted-foreground">No sources yet.</p>
                 )}
-                <form onSubmit={(event) => void importSources(event)} className="space-y-3">
-                  <Field label="Add Markdown files">
-                    <input
-                      name="files"
-                      type="file"
-                      multiple
-                      required
-                      accept=".md"
-                      className={field}
-                    />
-                  </Field>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void sourceForm.handleSubmit();
+                  }}
+                  className="space-y-3"
+                >
+                  <sourceForm.Field
+                    name="files"
+                    validators={{
+                      onSubmit: ({ value }) =>
+                        value.length ? undefined : "Choose at least one Markdown file.",
+                    }}
+                  >
+                    {(control) => (
+                      <>
+                        <Field label="Add Markdown files">
+                          <input
+                            name="files"
+                            type="file"
+                            multiple
+                            required
+                            accept=".md"
+                            className={field}
+                            onBlur={control.handleBlur}
+                            onChange={(event) =>
+                              control.handleChange(Array.from(event.target.files ?? []))
+                            }
+                          />
+                        </Field>
+                        {control.state.meta.errors.map((error) => (
+                          <p key={error} role="alert">
+                            {error}
+                          </p>
+                        ))}
+                      </>
+                    )}
+                  </sourceForm.Field>
                   <p className="text-xs text-muted-foreground">UTF-8 · 5 MiB/file · 20 MiB/batch</p>
                   {upload.error && (
                     <Alert title="Upload failed" tone="danger">
